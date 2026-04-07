@@ -1,0 +1,45 @@
+{
+  "servers": {
+    "tavily": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "tavily-mcp@latest"],
+      "env": {
+        "TAVILY_API_KEY": "your-tavily-key"
+      },
+      "description": "Tavily AI search - web search, content extraction, crawling"
+    },
+    "github": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": {
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "ghp_your_token"
+      },
+      "description": "GitHub - repos, issues, PRs, code search"
+    },
+    "filesystem": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "/path/to/allowed/dir"],
+      "env": {},
+      "description": "File system access - read, write, search files"
+    },
+    "context7": {
+      "type": "http",
+      "url": "https://mcp.context7.com/mcp",
+      "headers": {},
+      "description": "Context7 - up-to-date library documentation and code examples"
+    },
+    "my-python-server": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "/path/to/my-mcp-server", "my-server"],
+      "env": {
+        "MY_API_KEY": "your-key"
+      },
+      "timeout": 120,
+      "description": "My custom Python MCP server"
+    }
+  }
+}
