@@ -84,6 +84,44 @@ That's it. All your servers are now behind a single gateway.
 }
 ```
 
+### OAuth-Protected Servers (HTTP)
+
+Remote MCP servers that require a bearer token can use the built-in OAuth
+refresh-token support. Instead of a static `Authorization` header that goes
+stale, point the gateway at a credential set and it fetches and refreshes
+tokens automatically:
+
+```json
+{
+  "servers": {
+    "betterstack": {
+      "type": "http",
+      "url": "https://mcp.betterstack.com",
+      "oauth": {
+        "tokenFile": "/path/to/tokens.json",
+        "clientFile": "/path/to/client.json",
+        "discoveryFile": "/path/to/discovery.json"
+      },
+      "description": "BetterStack - error tracking and incidents"
+    }
+  }
+}
+```
+
+The three files follow the format used by Kimi Code CLI's MCP credential
+store (any client that stores OAuth tokens the same way works too):
+
+- **tokens.json** — `access_token`, `refresh_token`, `expires_in`,
+  `obtained_at` (and optionally `token_type`, `scope`)
+- **client.json** — `client_id` (public clients with
+  `token_endpoint_auth_method: "none"` are supported)
+- **discovery.json** — `authorizationServerMetadata.token_endpoint`
+
+Behavior: the access token is used until `obtained_at + expires_in` approaches,
+then the gateway runs the standard `refresh_token` grant, handles refresh-token
+rotation, and writes the new tokens back to `tokenFile` atomically — so the
+host application that owns the file stays in sync.
+
 ### Python Servers (uv)
 
 ```json
@@ -111,6 +149,7 @@ That's it. All your servers are now behind a single gateway.
 | `env` | No | `{}` | Environment variables |
 | `url` | Yes (http) | - | Server URL |
 | `headers` | No | `{}` | HTTP headers (auth tokens, etc.) |
+| `oauth` | No | - | HTTP/SSE only: OAuth refresh-token config (`tokenFile`, `clientFile`, `discoveryFile`) — see OAuth-Protected Servers below |
 | `timeout` | No | 30/60 | Request timeout in seconds (30 for stdio, 60 for http) |
 | `description` | No | - | Human-readable description shown in `gateway_list_servers` |
 

@@ -22,6 +22,7 @@ import json
 import os
 import signal
 import sys
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -137,6 +138,69 @@ class StdioMCPClient:
                     pass
 
 
+class OAuthBearerProvider:
+    """Bearer token provider backed by a Kimi Code-style OAuth credential set.
+
+    Reads access tokens from a tokens.json file (access_token, refresh_token,
+    expires_in, obtained_at). Refreshes via the OAuth refresh_token grant when
+    the token is expired or about to expire, and writes the new tokens back to
+    the same file (atomically) so the host that owns the file stays in sync.
+    """
+
+    def __init__(self, token_file: str, client_file: str, discovery_file: str) -> None:
+        self._token_file = Path(token_file)
+        self._client_file = Path(client_file)
+        self._discovery_file = Path(discovery_file)
+        self._lock = asyncio.Lock()
+
+    def _load_json(self, path: Path) -> dict:
+        with open(path) as f:
+            return json.load(f)
+
+    async def token(self) -> str:
+        async with self._lock:
+            data = self._load_json(self._token_file)
+            expires_at = data.get("obtained_at", 0) + data.get("expires_in", 0)
+            if expires_at - 60 <= time.time():
+                data = await self._refresh(data)
+            return data["access_token"]
+
+    async def _refresh(self, data: dict) -> dict:
+        client = self._load_json(self._client_file)
+        discovery = self._load_json(self._discovery_file)
+        token_endpoint = discovery["authorizationServerMetadata"]["token_endpoint"]
+
+        async with httpx.AsyncClient(timeout=30) as client_http:
+            resp = await client_http.post(
+                token_endpoint,
+                data={
+                    "grant_type": "refresh_token",
+                    "refresh_token": data["refresh_token"],
+                    "client_id": client["client_id"],
+                },
+            )
+        resp.raise_for_status()
+        tok = resp.json()
+
+        updated = {
+            **data,
+            "access_token": tok["access_token"],
+            "token_type": tok.get("token_type", "Bearer"),
+            "expires_in": tok.get("expires_in", 7200),
+            "obtained_at": int(time.time()),
+        }
+        if tok.get("refresh_token"):
+            updated["refresh_token"] = tok["refresh_token"]
+        if tok.get("scope"):
+            updated["scope"] = tok["scope"]
+
+        tmp = self._token_file.with_suffix(".json.tmp")
+        with open(tmp, "w") as f:
+            json.dump(updated, f, indent=2)
+        os.replace(tmp, self._token_file)
+        return updated
+
+
 class HttpMCPClient:
     """Minimal MCP client over Streamable HTTP using httpx.
 
@@ -144,12 +208,13 @@ class HttpMCPClient:
     MCP Streamable HTTP transport specification.
     """
 
-    def __init__(self, timeout: float = 60) -> None:
+    def __init__(self, timeout: float = 60, oauth: OAuthBearerProvider | None = None) -> None:
         self._client: Optional[httpx.AsyncClient] = None
         self._request_id = 0
         self._url = ""
         self._session_id: Optional[str] = None
         self._timeout = timeout
+        self._oauth = oauth
 
     async def connect(self, url: str, headers: dict[str, str]) -> dict:
         self._url = url
@@ -180,6 +245,8 @@ class HttpMCPClient:
         }
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
+        if self._oauth:
+            headers["Authorization"] = f"Bearer {await self._oauth.token()}"
 
         resp = await self._client.post(self._url, json=msg, headers=headers)
         resp.raise_for_status()
@@ -219,6 +286,8 @@ class HttpMCPClient:
         headers = {"Content-Type": "application/json"}
         if self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
+        if self._oauth:
+            headers["Authorization"] = f"Bearer {await self._oauth.token()}"
         try:
             await self._client.post(self._url, json=msg, headers=headers)
         except Exception:
@@ -281,7 +350,15 @@ async def _connect_server(name: str) -> StdioMCPClient | HttpMCPClient:
             env=server.get("env", {}),
         )
     elif server_type in ("http", "sse", "streamable-http"):
-        client = HttpMCPClient(timeout=timeout)
+        oauth = None
+        oauth_cfg = server.get("oauth")
+        if oauth_cfg:
+            oauth = OAuthBearerProvider(
+                token_file=oauth_cfg["tokenFile"],
+                client_file=oauth_cfg["clientFile"],
+                discovery_file=oauth_cfg["discoveryFile"],
+            )
+        client = HttpMCPClient(timeout=timeout, oauth=oauth)
         await client.connect(
             url=server["url"],
             headers=server.get("headers", {}),
